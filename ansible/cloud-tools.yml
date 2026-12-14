@@ -1,0 +1,349 @@
+---
+- name: Configure FrameFeed AWS and Kubernetes tools
+  hosts: workstation
+  become: true
+  gather_facts: true
+
+  vars:
+    developer_user: ubuntu
+    developer_home: /home/ubuntu
+    tools_cache: /var/cache/framefeed-tools
+    install_directory: /usr/local/bin
+
+  tasks:
+
+    - name: Validate supported operating system
+      ansible.builtin.assert:
+        that:
+          - ansible_facts["distribution"] == "Ubuntu"
+          - ansible_facts["architecture"] == "x86_64"
+
+    - name: Install dependencies
+      ansible.builtin.apt:
+        name:
+          - curl
+          - unzip
+          - wget
+          - gnupg
+          - ca-certificates
+          - jq
+          - tar
+          - gzip
+          - python3
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create tools cache
+      ansible.builtin.file:
+        path: "{{ tools_cache }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # =====================================
+    # AWS CLI V2
+    # =====================================
+
+    - name: Check AWS CLI installation
+      ansible.builtin.stat:
+        path: /usr/local/bin/aws
+      register: aws_cli_binary
+
+    - name: Download AWS CLI v2
+      ansible.builtin.get_url:
+        url: https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
+        dest: "{{ tools_cache }}/awscliv2.zip"
+        mode: "0644"
+      when: not aws_cli_binary.stat.exists
+
+    - name: Extract AWS CLI
+      ansible.builtin.unarchive:
+        src: "{{ tools_cache }}/awscliv2.zip"
+        dest: "{{ tools_cache }}"
+        remote_src: true
+      when: not aws_cli_binary.stat.exists
+
+    - name: Install AWS CLI
+      ansible.builtin.command:
+        cmd: >-
+          {{ tools_cache }}/aws/install
+          --install-dir /usr/local/aws-cli
+          --bin-dir /usr/local/bin
+        creates: /usr/local/bin/aws
+      when: not aws_cli_binary.stat.exists
+
+    - name: Remove AWS CLI installation archive
+      ansible.builtin.file:
+        path: "{{ tools_cache }}/awscliv2.zip"
+        state: absent
+
+    - name: Remove extracted AWS installer
+      ansible.builtin.file:
+        path: "{{ tools_cache }}/aws"
+        state: absent
+
+    # =====================================
+    # TERRAFORM
+    # =====================================
+
+    - name: Discover latest stable Terraform release
+      ansible.builtin.uri:
+        url: https://checkpoint-api.hashicorp.com/v1/check/terraform
+        return_content: true
+      register: terraform_release
+
+    - name: Set Terraform version
+      ansible.builtin.set_fact:
+        terraform_version: "{{ terraform_release.json.current_version }}"
+
+    - name: Display Terraform version
+      ansible.builtin.debug:
+        msg: "Terraform {{ terraform_version }}"
+
+    - name: Download Terraform with checksum verification
+      ansible.builtin.get_url:
+        url: >-
+          https://releases.hashicorp.com/terraform/{{ terraform_version }}/terraform_{{ terraform_version }}_linux_amd64.zip
+        dest: >-
+          {{ tools_cache }}/terraform_{{ terraform_version }}_linux_amd64.zip
+        checksum: >-
+          sha256:https://releases.hashicorp.com/terraform/{{ terraform_version }}/terraform_{{ terraform_version }}_SHA256SUMS
+        mode: "0644"
+
+    - name: Extract Terraform
+      ansible.builtin.unarchive:
+        src: >-
+          {{ tools_cache }}/terraform_{{ terraform_version }}_linux_amd64.zip
+        dest: "{{ install_directory }}"
+        remote_src: true
+        include:
+          - terraform
+
+    - name: Configure Terraform executable
+      ansible.builtin.file:
+        path: /usr/local/bin/terraform
+        owner: root
+        group: root
+        mode: "0755"
+
+    # =====================================
+    # TERRAFORM PROVIDER CACHE
+    # =====================================
+
+    - name: Create Terraform plugin cache
+      ansible.builtin.file:
+        path: "{{ developer_home }}/.terraform.d/plugin-cache"
+        state: directory
+        owner: "{{ developer_user }}"
+        group: "{{ developer_user }}"
+        mode: "0755"
+
+    - name: Configure Terraform plugin cache
+      ansible.builtin.lineinfile:
+        path: "{{ developer_home }}/.terraformrc"
+        regexp: '^plugin_cache_dir\s*='
+        line: 'plugin_cache_dir = "/home/ubuntu/.terraform.d/plugin-cache"'
+        create: true
+        owner: "{{ developer_user }}"
+        group: "{{ developer_user }}"
+        mode: "0600"
+
+    # =====================================
+    # KUBECTL
+    # =====================================
+
+    - name: Discover stable kubectl version
+      ansible.builtin.uri:
+        url: https://dl.k8s.io/release/stable.txt
+        return_content: true
+      register: kubectl_release
+
+    - name: Set kubectl version
+      ansible.builtin.set_fact:
+        kubectl_version: "{{ kubectl_release.content | trim }}"
+
+    - name: Fetch kubectl SHA256 checksum
+      ansible.builtin.uri:
+        url: >-
+          https://dl.k8s.io/release/{{ kubectl_version }}/bin/linux/amd64/kubectl.sha256
+        return_content: true
+      register: kubectl_checksum
+
+    - name: Install kubectl
+      ansible.builtin.get_url:
+        url: >-
+          https://dl.k8s.io/release/{{ kubectl_version }}/bin/linux/amd64/kubectl
+        dest: /usr/local/bin/kubectl
+        checksum: "sha256:{{ kubectl_checksum.content | trim }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+    # =====================================
+    # HELM 3
+    # =====================================
+
+    - name: Discover Helm releases
+      ansible.builtin.uri:
+        url: https://api.github.com/repos/helm/helm/releases?per_page=100
+        return_content: true
+        headers:
+          Accept: application/vnd.github+json
+      register: helm_releases
+
+    - name: Select stable Helm 3 release
+      ansible.builtin.set_fact:
+        helm_version: >-
+          {{
+            helm_releases.json
+            | rejectattr('prerelease')
+            | rejectattr('draft')
+            | map(attribute='tag_name')
+            | select('match', '^v3\.[0-9]+\.[0-9]+$')
+            | first
+          }}
+
+    - name: Display Helm version
+      ansible.builtin.debug:
+        msg: "Helm {{ helm_version }}"
+
+    - name: Fetch Helm checksum
+      ansible.builtin.uri:
+        url: >-
+          https://get.helm.sh/helm-{{ helm_version }}-linux-amd64.tar.gz.sha256sum
+        return_content: true
+      register: helm_checksum
+
+    - name: Download Helm
+      ansible.builtin.get_url:
+        url: >-
+          https://get.helm.sh/helm-{{ helm_version }}-linux-amd64.tar.gz
+        dest: "{{ tools_cache }}/helm-{{ helm_version }}.tar.gz"
+        checksum: "sha256:{{ helm_checksum.content.split()[0] }}"
+        mode: "0644"
+
+    - name: Extract Helm binary
+      ansible.builtin.unarchive:
+        src: "{{ tools_cache }}/helm-{{ helm_version }}.tar.gz"
+        dest: /usr/local/bin
+        remote_src: true
+        include:
+          - linux-amd64/helm
+        extra_opts:
+          - --strip-components=1
+
+    - name: Configure Helm permissions
+      ansible.builtin.file:
+        path: /usr/local/bin/helm
+        owner: root
+        group: root
+        mode: "0755"
+
+    # =====================================
+    # KUSTOMIZE
+    # =====================================
+
+    - name: Discover Kustomize release
+      ansible.builtin.uri:
+        url: https://api.github.com/repos/kubernetes-sigs/kustomize/releases/latest
+        return_content: true
+        headers:
+          Accept: application/vnd.github+json
+      register: kustomize_release
+
+    - name: Set Kustomize version
+      ansible.builtin.set_fact:
+        kustomize_version: >-
+          {{ kustomize_release.json.tag_name.split('/')[-1] }}
+
+    - name: Download Kustomize
+      ansible.builtin.get_url:
+        url: >-
+          https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F{{ kustomize_version }}/kustomize_{{ kustomize_version }}_linux_amd64.tar.gz
+        dest: >-
+          {{ tools_cache }}/kustomize_{{ kustomize_version }}_linux_amd64.tar.gz
+        checksum: >-
+          sha256:https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F{{ kustomize_version }}/checksums.txt
+        mode: "0644"
+
+    - name: Extract Kustomize
+      ansible.builtin.unarchive:
+        src: >-
+          {{ tools_cache }}/kustomize_{{ kustomize_version }}_linux_amd64.tar.gz
+        dest: /usr/local/bin
+        remote_src: true
+        include:
+          - kustomize
+
+    - name: Configure Kustomize permissions
+      ansible.builtin.file:
+        path: /usr/local/bin/kustomize
+        owner: root
+        group: root
+        mode: "0755"
+
+    # =====================================
+    # ARGO ROLLOUTS CLI
+    # =====================================
+
+    - name: Discover Argo Rollouts release
+      ansible.builtin.uri:
+        url: https://api.github.com/repos/argoproj/argo-rollouts/releases/latest
+        return_content: true
+        headers:
+          Accept: application/vnd.github+json
+      register: rollouts_release
+
+    - name: Set Argo Rollouts version
+      ansible.builtin.set_fact:
+        rollouts_version: "{{ rollouts_release.json.tag_name }}"
+
+    - name: Install Argo Rollouts kubectl plugin
+      ansible.builtin.get_url:
+        url: >-
+          https://github.com/argoproj/argo-rollouts/releases/download/{{ rollouts_version }}/kubectl-argo-rollouts-linux-amd64
+        dest: /usr/local/bin/kubectl-argo-rollouts
+        owner: root
+        group: root
+        mode: "0755"
+
+    # =====================================
+    # AWS REGIONAL DEFAULTS
+    # =====================================
+
+    - name: Configure AWS environment defaults
+      ansible.builtin.blockinfile:
+        path: "{{ developer_home }}/.bashrc"
+        marker: "# {mark} FRAMEFEED AWS DEFAULTS"
+        block: |
+          export AWS_REGION=ap-south-1
+          export AWS_DEFAULT_REGION=ap-south-1
+          export AWS_PAGER=""
+        owner: "{{ developer_user }}"
+        group: "{{ developer_user }}"
+
+    # =====================================
+    # VERIFICATION
+    # =====================================
+
+    - name: Verify installed tools
+      ansible.builtin.command:
+        cmd: "{{ item }}"
+      loop:
+        - /usr/local/bin/aws --version
+        - /usr/local/bin/terraform version
+        - /usr/local/bin/kubectl version --client
+        - /usr/local/bin/helm version --short
+        - /usr/local/bin/kustomize version
+        - /usr/local/bin/kubectl-argo-rollouts version --client
+      register: cloud_tools_verification
+      changed_when: false
+
+    - name: Display installed tool versions
+      ansible.builtin.debug:
+        msg: "{{ item.stdout }}"
+      loop: "{{ cloud_tools_verification.results }}"
+      loop_control:
+        label: "{{ item.item }}"

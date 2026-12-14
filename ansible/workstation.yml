@@ -1,0 +1,168 @@
+---
+- name: Configure FrameFeed development workstation
+  hosts: workstation
+  become: true
+  gather_facts: true
+
+  vars:
+    developer_user: ubuntu
+    swap_file: /swapfile
+    swap_size_mb: 2048
+
+  tasks:
+
+    - name: Verify Ubuntu operating system
+      ansible.builtin.assert:
+        that:
+          - ansible_facts["distribution"] == "Ubuntu"
+          - ansible_facts["architecture"] == "x86_64"
+        fail_msg: "This playbook requires Ubuntu x86_64."
+
+    - name: Update package cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install development utilities
+      ansible.builtin.apt:
+        name:
+          - git
+          - gh
+          - curl
+          - wget
+          - unzip
+          - zip
+          - jq
+          - tree
+          - htop
+          - ncdu
+          - make
+          - build-essential
+          - ca-certificates
+          - gnupg
+          - openssl
+          - python3
+          - python3-pip
+          - python3-venv
+          - pipx
+          - postgresql-client
+          - redis-tools
+          - net-tools
+          - dnsutils
+          - shellcheck
+        state: present
+
+    - name: Install Docker and Docker Compose
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - docker-compose-v2
+          - docker-buildx
+        state: present
+
+    - name: Enable and start Docker
+      ansible.builtin.systemd_service:
+        name: docker
+        enabled: true
+        state: started
+
+    - name: Add developer to Docker group
+      ansible.builtin.user:
+        name: "{{ developer_user }}"
+        groups: docker
+        append: true
+
+    - name: Check swap file
+      ansible.builtin.stat:
+        path: "{{ swap_file }}"
+      register: swap_status
+
+    - name: Create swap file
+      ansible.builtin.command:
+        cmd: >-
+          dd if=/dev/zero
+          of={{ swap_file }}
+          bs=1M
+          count={{ swap_size_mb }}
+          status=none
+        creates: "{{ swap_file }}"
+      when: not swap_status.stat.exists
+
+    - name: Secure swap file permissions
+      ansible.builtin.file:
+        path: "{{ swap_file }}"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Check swap file signature
+      ansible.builtin.command:
+        cmd: "blkid -p -s TYPE -o value {{ swap_file }}"
+      register: swap_signature
+      changed_when: false
+      failed_when: swap_signature.rc not in [0, 2]
+
+    - name: Refuse to overwrite an existing non-swap file
+      ansible.builtin.assert:
+        that:
+          - >-
+            not swap_status.stat.exists
+            or swap_signature.stdout == 'swap'
+        fail_msg: "Existing /swapfile is not recognized as swap."
+
+    - name: Initialize new swap file
+      ansible.builtin.command:
+        cmd: "mkswap {{ swap_file }}"
+      when: not swap_status.stat.exists
+      changed_when: true
+
+    - name: Check active swap devices
+      ansible.builtin.command:
+        cmd: swapon --show=NAME --noheadings
+      register: active_swap
+      changed_when: false
+
+    - name: Enable swap
+      ansible.builtin.command:
+        cmd: "swapon {{ swap_file }}"
+      when: swap_file not in active_swap.stdout_lines
+      changed_when: true
+
+    - name: Persist swap after reboot
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: '^/swapfile\s+'
+        line: "/swapfile none swap sw 0 0"
+        state: present
+
+    - name: Create developer directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ developer_user }}"
+        group: "{{ developer_user }}"
+        mode: "0755"
+      loop:
+        - /home/ubuntu/tools
+        - /home/ubuntu/projects
+        - /home/ubuntu/evidence
+
+    - name: Check Docker version
+      ansible.builtin.command:
+        cmd: docker --version
+      register: docker_version
+      changed_when: false
+
+    - name: Check Docker Compose version
+      ansible.builtin.command:
+        cmd: docker compose version
+      register: compose_version
+      changed_when: false
+
+    - name: Display installation summary
+      ansible.builtin.debug:
+        msg:
+          - "Operating system: {{ ansible_facts['distribution'] }}"
+          - "Docker: {{ docker_version.stdout }}"
+          - "Compose: {{ compose_version.stdout }}"
+          - "Development workstation configured."

@@ -1,0 +1,200 @@
+---
+- name: Install FrameFeed security and development tools
+  hosts: workstation
+  become: true
+  gather_facts: true
+
+  vars:
+    developer_user: ubuntu
+    developer_home: /home/ubuntu
+    download_directory: /var/cache/framefeed-tools
+
+  tasks:
+
+    - name: Verify machine architecture
+      ansible.builtin.assert:
+        that:
+          - ansible_facts["architecture"] == "x86_64"
+
+    - name: Install required packages
+      ansible.builtin.apt:
+        name:
+          - curl
+          - wget
+          - ca-certificates
+          - gnupg
+          - pipx
+          - python3-venv
+          - tar
+          - gzip
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create download directory
+      ansible.builtin.file:
+        path: "{{ download_directory }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # -----------------------------
+    # GITLEAKS
+    # -----------------------------
+
+    - name: Get latest Gitleaks release
+      ansible.builtin.uri:
+        url: https://api.github.com/repos/gitleaks/gitleaks/releases/latest
+        return_content: true
+        headers:
+          Accept: application/vnd.github+json
+      register: gitleaks_release
+
+    - name: Set Gitleaks version
+      ansible.builtin.set_fact:
+        gitleaks_version: >-
+          {{ gitleaks_release.json.tag_name
+          | regex_replace('^v', '') }}
+
+    - name: Display Gitleaks version
+      ansible.builtin.debug:
+        msg: "Installing Gitleaks {{ gitleaks_version }}"
+
+    - name: Download Gitleaks with checksum verification
+      ansible.builtin.get_url:
+        url: >-
+          https://github.com/gitleaks/gitleaks/releases/download/v{{ gitleaks_version }}/gitleaks_{{ gitleaks_version }}_linux_x64.tar.gz
+        dest: >-
+          {{ download_directory }}/gitleaks_{{ gitleaks_version }}_linux_x64.tar.gz
+        checksum: >-
+          sha256:https://github.com/gitleaks/gitleaks/releases/download/v{{ gitleaks_version }}/gitleaks_{{ gitleaks_version }}_checksums.txt
+        mode: "0644"
+
+    - name: Extract Gitleaks binary
+      ansible.builtin.unarchive:
+        src: >-
+          {{ download_directory }}/gitleaks_{{ gitleaks_version }}_linux_x64.tar.gz
+        dest: /usr/local/bin
+        remote_src: true
+        include:
+          - gitleaks
+
+    - name: Set Gitleaks executable permissions
+      ansible.builtin.file:
+        path: /usr/local/bin/gitleaks
+        owner: root
+        group: root
+        mode: "0755"
+
+    # -----------------------------
+    # TRIVY
+    # -----------------------------
+
+    - name: Get latest Trivy release
+      ansible.builtin.uri:
+        url: https://api.github.com/repos/aquasecurity/trivy/releases/latest
+        return_content: true
+        headers:
+          Accept: application/vnd.github+json
+      register: trivy_release
+
+    - name: Set Trivy version
+      ansible.builtin.set_fact:
+        trivy_version: >-
+          {{ trivy_release.json.tag_name
+          | regex_replace('^v', '') }}
+
+    - name: Display Trivy version
+      ansible.builtin.debug:
+        msg: "Installing Trivy {{ trivy_version }}"
+
+    - name: Download Trivy with checksum verification
+      ansible.builtin.get_url:
+        url: >-
+          https://github.com/aquasecurity/trivy/releases/download/v{{ trivy_version }}/trivy_{{ trivy_version }}_Linux-64bit.tar.gz
+        dest: >-
+          {{ download_directory }}/trivy_{{ trivy_version }}_Linux-64bit.tar.gz
+        checksum: >-
+          sha256:https://github.com/aquasecurity/trivy/releases/download/v{{ trivy_version }}/trivy_{{ trivy_version }}_checksums.txt
+        mode: "0644"
+
+    - name: Extract Trivy binary
+      ansible.builtin.unarchive:
+        src: >-
+          {{ download_directory }}/trivy_{{ trivy_version }}_Linux-64bit.tar.gz
+        dest: /usr/local/bin
+        remote_src: true
+        include:
+          - trivy
+
+    - name: Set Trivy executable permissions
+      ansible.builtin.file:
+        path: /usr/local/bin/trivy
+        owner: root
+        group: root
+        mode: "0755"
+
+    # -----------------------------
+    # PYTHON DEVELOPMENT TOOLS
+    # -----------------------------
+
+    - name: Install pre-commit and Ruff using pipx
+      become: true
+      become_user: "{{ developer_user }}"
+      ansible.builtin.command:
+        cmd: "pipx install {{ item }}"
+        creates: "{{ developer_home }}/.local/bin/{{ item }}"
+      environment:
+        HOME: "{{ developer_home }}"
+      loop:
+        - pre-commit
+        - ruff
+
+    - name: Add local binaries to Bash PATH
+      ansible.builtin.lineinfile:
+        path: "{{ developer_home }}/.bashrc"
+        line: 'export PATH="$HOME/.local/bin:$PATH"'
+        state: present
+        create: true
+        owner: "{{ developer_user }}"
+        group: "{{ developer_user }}"
+        mode: "0644"
+
+    # -----------------------------
+    # VERIFICATION
+    # -----------------------------
+
+    - name: Verify Gitleaks
+      ansible.builtin.command:
+        cmd: /usr/local/bin/gitleaks version
+      register: gitleaks_check
+      changed_when: false
+
+    - name: Verify Trivy
+      ansible.builtin.command:
+        cmd: /usr/local/bin/trivy --version
+      register: trivy_check
+      changed_when: false
+
+    - name: Verify pre-commit
+      become_user: "{{ developer_user }}"
+      ansible.builtin.command:
+        cmd: /home/ubuntu/.local/bin/pre-commit --version
+      register: precommit_check
+      changed_when: false
+
+    - name: Verify Ruff
+      become_user: "{{ developer_user }}"
+      ansible.builtin.command:
+        cmd: /home/ubuntu/.local/bin/ruff --version
+      register: ruff_check
+      changed_when: false
+
+    - name: Display installation summary
+      ansible.builtin.debug:
+        msg:
+          - "Gitleaks: {{ gitleaks_check.stdout }}"
+          - "Trivy: {{ trivy_check.stdout }}"
+          - "Pre-commit: {{ precommit_check.stdout }}"
+          - "Ruff: {{ ruff_check.stdout }}"
