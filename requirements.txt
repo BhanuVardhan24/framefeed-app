@@ -7,3 +7,8 @@ boto3>=1.36,<2
 pillow>=11,<15
 itsdangerous>=2.2,<3
 argon2-cffi>=23
+
+# Security fixes for transitive dependencies
+msgpack>=1.2.3,<2
+setuptools>=78.1.1
+urllib3>=2.8.0,<3
