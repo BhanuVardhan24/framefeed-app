@@ -1,0 +1,98 @@
+name: FrameFeed CI
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    paths: ['app/**', 'Dockerfile', 'requirements.txt', '.dockerignore']
+permissions:
+  contents: read
+env:
+  AWS_REGION: ap-south-1
+  REPO: framefeed/app
+  REGISTRY: 873655192088.dkr.ecr.ap-south-1.amazonaws.com
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: ephemeral-ci
+        ports: ['5432:5432']
+        options: --health-cmd="pg_isready -U postgres" --health-interval=3s --health-timeout=5s --health-retries=20
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Lint and format
+        run: |
+          pip install -r requirements.txt pytest pytest-cov ruff
+          ruff check app tests
+          ruff format --check app tests
+      - name: Secret scan
+        run: docker run --rm -v "$PWD:/src:ro" -w /src ghcr.io/gitleaks/gitleaks:v8.24.2 git --redact --log-opts="--all" .
+      - name: API and event tests
+        run: python -m pytest -v tests --cov=app --cov-report=term-missing
+      - name: Build and smoke test
+        run: |
+          docker build -t framefeed:ci .
+          docker run --rm framefeed:ci ffmpeg -version
+          docker run --rm framefeed:ci python -c 'import fastapi, psycopg, PIL, boto3, redis'
+      - uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: framefeed:ci
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - if: github.event_name == 'push'
+        run: docker save framefeed:ci | gzip -1 > /tmp/framefeed.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: scanned-image
+          path: /tmp/framefeed.tar.gz
+          retention-days: 1
+          compression-level: 0
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: scanned-image
+      - run: docker load -i framefeed.tar.gz
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: arn:aws:iam::873655192088:role/framefeed-github-ecr-publisher
+          aws-region: ap-south-1
+          allowed-account-ids: '873655192088'
+      - name: Publish immutable image
+        run: |
+          set -euo pipefail
+          tag="sha-$GITHUB_SHA"
+          image="$REGISTRY/$REPO"
+          if ! aws ecr describe-images --repository-name "$REPO" --image-ids imageTag="$tag" >/dev/null 2>err; then
+            grep -q ImageNotFoundException err || { cat err; exit 1; }
+            aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+            docker tag framefeed:ci "$image:$tag"
+            docker push "$image:$tag"
+          fi
+          digest=$(aws ecr describe-images --repository-name "$REPO" --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text)
+          [[ "$digest" == sha256:* ]]
+          echo "### Manual GitOps promotion" >> "$GITHUB_STEP_SUMMARY"
+          echo "$image@$digest" | tee -a "$GITHUB_STEP_SUMMARY"
