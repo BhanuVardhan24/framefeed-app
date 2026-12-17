@@ -47,7 +47,7 @@ jobs:
           docker build -t framefeed:ci .
           docker run --rm framefeed:ci ffmpeg -version
           docker run --rm framefeed:ci python -c 'import fastapi, psycopg, PIL, boto3, redis'
-      - uses: aquasecurity/trivy-action@0.36.0
+      - uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: framefeed:ci
           scanners: vuln
