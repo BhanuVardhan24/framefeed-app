@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FrameFeed</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f9;color:#17223b;font:16px/1.55 system-ui}main,header{max-width:690px;margin:auto;padding:14px}header,nav,.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{justify-content:space-between}h1{letter-spacing:-1.7px;font-size:26px;margin:0}b,small{color:#5644c8}section,article{padding:20px;background:white;border:1px solid #e2e5ef;border-radius:20px;margin:16px 0;box-shadow:0 5px 16px #14285b06}button,input,textarea,select,a{font:inherit;border:none;border-radius:12px;padding:9px 13px;background:#eef0f8;color:inherit;max-width:100%}button,a,select{cursor:pointer;font-size:14px;font-weight:600;text-decoration:none}button:hover,a:hover{background:#dedbff}.primary,.active{background:#5945d9;color:white}.primary:hover,.active:hover{background:#4232b1}nav{position:sticky;top:0;background:#f3f5f9;padding:10px 0;z-index:1}nav button{flex:1;padding:10px 5px}textarea,input{width:100%;margin:6px 0}textarea{resize:vertical}img,video{width:100%;max-height:520px;object-fit:contain;background:#101827;border-radius:14px;margin-top:12px}p{white-space:pre-wrap;overflow-wrap:anywhere}#auth{max-width:420px;margin:10vh auto}#error{color:#ad213d;position:sticky;top:68px;background:#fff2ed;z-index:2}small{font-size:13px}label input{width:auto}footer{text-align:center;font-size:13px;color:#68738e}
+</style>
+<header><h1>◩ Frame<b>Feed</b></h1><div id="account"></div></header>
+<main>
+<div id="error" role="alert"></div>
+<section id="auth" hidden><small>FRAMEFEED / 01</small><h2>Welcome to your timeline</h2>
+<form id="login"><input id="name" placeholder="Username" required autocomplete="username"><input id="pw" placeholder="Password · 8+ characters" type="password" required autocomplete="current-password">
+<label><input type="checkbox" id="show"> Show password</label><br><br>
+<button class="primary" value="login">Sign in</button> <button value="register">Create account</button></form></section>
+<div id="home" hidden><nav id="tabs"></nav>
+<section><form id="create"><div class="row"><strong>New update</strong><select id="kind"><option value="posts">Text post</option><option value="photos">Photo</option><option value="reels">Reel</option></select></div>
+<textarea id="body" maxlength="1500" placeholder="What's happening?"></textarea>
+<input id="file" type="file" hidden><small id="hint"></small>
+<div class="row"><button class="primary" id="publish">Publish</button><span id="status"></span></div></form></section>
+<div id="pending"></div><div id="profile"></div><div id="list"></div><footer>FrameFeed · V1 &nbsp; / &nbsp; Newest first</footer></div></main>
+<script>
+const $=id=>document.getElementById(id)
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+let tab='all',author='',timer,serial=0
+function fail(e){$('error').textContent=e.message}
+async function api(path,data){
+ const res=await fetch(path,data?{method:'POST',headers:{'Content-Type':'application/json','X-Framefeed':'1'},body:JSON.stringify(data)}:{})
+ if(res.status===401){$('auth').hidden=false;$('home').hidden=true;$('account').innerHTML='';if(!data)return}
+ const result=await res.json()
+ if(!res.ok)throw Error(result.detail||'Try again')
+ return result
+}
+$('show').onchange=()=>{$('pw').type=$('show').checked?'text':'password'}
+$('login').onsubmit=async e=>{
+ e.preventDefault()
+ try{await api('/auth/'+e.submitter.value,{name:$('name').value,pw:$('pw').value});$('pw').value='';refresh()}catch(err){fail(err)}
+}
+$('kind').onchange=()=>{
+ const k=$('kind').value
+ $('file').hidden=k==='posts';$('file').value=''
+ $('file').accept=k==='photos'?'image/jpeg,image/png,image/webp':'video/mp4'
+ $('hint').textContent=k==='photos'?'JPEG, PNG or WebP · 8 MiB · 16 MP':k==='reels'?'MP4 · 24 MiB · 30 seconds · up to 1080p':''
+}
+$('create').onsubmit=async e=>{
+ e.preventDefault()
+ const k=$('kind').value,f=$('file').files[0]
+ $('publish').disabled=true
+ try{
+ if(k!=='posts'&&(!f||f.size>(k==='photos'?8:24)*1048576))throw Error('Choose a file within the size limit')
+ $('status').textContent='Publishing…'
+ const result=await api('/content/'+k+'/create',{body:$('body').value})
+ if(result.intent){
+ const form=new FormData()
+ for(const [key,val] of Object.entries(result.intent.fields))form.append(key,val)
+ form.append('file',f)
+ const res=await fetch(result.intent.url,{method:'POST',body:form})
+ if(!res.ok)throw Error('Upload failed. Check port 9000 and retry.')
+ await api('/content/'+k+'/finish',{id:result.id})
+ }
+ $('body').value='';$('file').value='';author='';tab='all';refresh()
+ }catch(err){fail(err)}finally{$('publish').disabled=false;$('status').textContent=''}
+}
+async function act(k,id,action){
+ const body=action==='comment'?prompt('Your comment'):''
+ if(action==='comment'&&!body||action==='delete'&&!confirm('Remove this post?'))return
+ try{await api('/content/'+k+'/'+action,{id,body});refresh()}catch(err){fail(err)}
+}
+function view(name){author=name;refresh()}
+function switchTab(k){tab=k;author='';refresh()}
+async function refresh(){
+ clearTimeout(timer);const current=++serial
+ try{
+ const d=await api('/feed/'+tab+'?author='+encodeURIComponent(author))
+ if(!d||current!==serial)return
+ $('error').textContent='';$('auth').hidden=true;$('home').hidden=false
+ $('account').innerHTML=`<button onclick="view('${d.user}')">@${d.user}</button> <button onclick="api('/auth/logout',{}).then(()=>location.reload()).catch(fail)">Log out</button>`
+ $('tabs').innerHTML=['All','Photos','Reels','Posts'].map(t=>`<button class="${tab===t.toLowerCase()?'active':''}" onclick="switchTab('${t.toLowerCase()}')">${t}</button>`).join('')
+ $('profile').innerHTML=author?`<button onclick="view('')">← Timeline</button> &nbsp; @${author}`:''
+ $('pending').innerHTML=d.pending.map(p=>`<section>${p.kind} · ${p.state==='queued'?'Processing…':`Failed <button onclick="act('${p.kind}','${p.id}','retry')">Retry</button> <button onclick="act('${p.kind}','${p.id}','delete')">Remove</button>`}</section>`).join('')
+ if(d.pending.some(p=>p.state==='queued'))timer=setTimeout(refresh,3000)
+ $('list').innerHTML=d.items.map(p=>{
+ const btn=(a,t)=>`<button onclick="act('${p.kind}','${p.id}','${a}')">${t}</button>`
+ return `<article><div class="row"><button onclick="view('${p.author}')">@${p.author}</button><small>${p.kind} · ${new Date(p.created).toLocaleString()}</small></div>
+ ${p.kind==='photos'?`<img alt="Photo by ${p.author}" loading="lazy" src="${esc(p.url)}">`:p.kind==='reels'?`<video controls playsinline preload="none" poster="${esc(p.thumb)}" src="${esc(p.url)}"></video>`:''}
+ <p>${esc(p.body)}</p><div class="row">${btn('like','♡ '+p.likes)}${btn('comment','Comment')}${p.download?`<a href="${esc(p.download)}">Download</a>`:''}${p.author===d.user?btn('delete','Delete'):''}</div>
+ ${(p.comments||[]).map(c=>`<p><b>@${c.name}</b> ${esc(c.body)}</p>`).join('')}</article>`
+ }).join('')||'<section>No posts yet. Share the first update.</section>'
+ }catch(err){fail(err)}
+}
+refresh()
+</script></html>

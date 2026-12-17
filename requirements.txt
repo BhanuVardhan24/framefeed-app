@@ -1,0 +1,9 @@
+fastapi>=0.115,<1
+uvicorn>=0.34,<1
+httpx>=0.28,<1
+psycopg[binary]>=3.2,<4
+redis>=5,<9
+boto3>=1.36,<2
+pillow>=11,<15
+itsdangerous>=2.2,<3
+argon2-cffi>=23
