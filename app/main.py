@@ -2,6 +2,7 @@ import json
 import os
 import re
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
@@ -15,10 +16,25 @@ from fastapi.responses import FileResponse, Response
 from starlette.middleware.sessions import SessionMiddleware
 
 from .core import browser, bucket, cache, db, link, queue, sqs, store
+from .metrics import CACHE_REQUESTS, HTTPMetricsMiddleware, start_metrics
 
 role = os.getenv("ROLE", "web")
 kinds = ("photos", "reels", "posts")
-api = FastAPI(docs_url=None, redoc_url=None)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    start_metrics()
+    yield
+
+
+api = FastAPI(
+    docs_url=None,
+    redoc_url=None,
+    lifespan=lifespan,
+)
+
+api.add_middleware(HTTPMetricsMiddleware)
 api.add_middleware(
     SessionMiddleware,
     secret_key=os.environ["SESSION_KEY"],
@@ -84,37 +100,52 @@ def feed(kind: str, r: Request, author: str = ""):
     user = r.session.get("user")
     require(user, "Sign in", 401)
     require(kind in (*kinds, "all") and len(author) <= 24)
+
     if role == "web" and kind != "all":
         return forward(kind, r, "/feed/" + kind, params={"author": author})
+
     require(kind == role or (role == "web" and kind == "all"))
+
     with db() as c:
         rev = c.execute("SELECT rev FROM revision").fetchone()["rev"]
         key = f"timeline:{rev}:{kind}:{author}"
+
         try:
             raw = cache.get(key)
+
+            if raw:
+                CACHE_REQUESTS.labels("hit").inc()
+            else:
+                CACHE_REQUESTS.labels("miss").inc()
+
         except redis.RedisError:
+            CACHE_REQUESTS.labels("error").inc()
             raw = None
+
         if raw:
             rows = json.loads(raw)
         else:
             rows = c.execute(
                 """
-            SELECT id::text,author,kind,body,created::text,
-            (SELECT count(*) FROM likes WHERE item=i.id) AS likes,
-            (SELECT json_agg(json_build_object('name',username,'body',body) ORDER BY id) FROM comments WHERE item=i.id) AS comments
-            FROM items i WHERE state='ready' AND (%s='all' OR kind=%s)
-            AND (%s='' OR author=%s) ORDER BY created DESC,id DESC LIMIT 50
-            """,
+                SELECT id::text,author,kind,body,created::text,
+                (SELECT count(*) FROM likes WHERE item=i.id) AS likes,
+                (SELECT json_agg(json_build_object('name',username,'body',body) ORDER BY id) FROM comments WHERE item=i.id) AS comments
+                FROM items i WHERE state='ready' AND (%s='all' OR kind=%s)
+                AND (%s='' OR author=%s) ORDER BY created DESC,id DESC LIMIT 50
+                """,
                 (kind, kind, author, author),
             ).fetchall()
+
             try:
                 cache.setex(key, 60, json.dumps(rows))
             except redis.RedisError:
                 pass
+
         pending = c.execute(
             "SELECT id::text,kind,state FROM items WHERE author=%s AND state IN ('queued','failed') ORDER BY created DESC LIMIT 10",
             (user,),
         ).fetchall()
+
     for row in rows:
         if row["kind"] != "posts":
             base = "published/" + row["id"]
@@ -122,6 +153,7 @@ def feed(kind: str, r: Request, author: str = ""):
             row.update(
                 url=link(path), download=link(path, True), thumb=link(base + ".jpg")
             )
+
     return {
         "user": user,
         "items": rows,
