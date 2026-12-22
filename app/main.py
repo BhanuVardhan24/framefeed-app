@@ -17,6 +17,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from .core import browser, bucket, cache, db, link, queue, sqs, store
 from .metrics import CACHE_REQUESTS, HTTPMetricsMiddleware, start_metrics
+from .pagination import paginated_timeline
 
 role = os.getenv("ROLE", "web")
 kinds = ("photos", "reels", "posts")
@@ -47,6 +48,35 @@ ph = PasswordHasher()
 def require(condition, msg="Access denied", code=403):
     if not condition:
         raise HTTPException(code, msg)
+
+
+@api.get("/v2/feed/all")
+def feed_v2(
+    request: Request,
+    author: str = "",
+    cursor: str = "",
+):
+    if role != "web":
+        raise HTTPException(
+            status_code=404,
+            detail="Not found",
+        )
+
+    return paginated_timeline(
+        request=request,
+        author=author,
+        cursor=cursor,
+    )
+
+
+@api.get("/release")
+def release():
+    return {
+        "application": "framefeed",
+        "version": "v2",
+        "role": role,
+        "feature": "cursor-pagination",
+    }
 
 
 @api.get("/health")
