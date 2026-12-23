@@ -12,12 +12,13 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from botocore.exceptions import ClientError
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from starlette.middleware.sessions import SessionMiddleware
 
 from .core import browser, bucket, cache, db, link, queue, sqs, store
 from .metrics import CACHE_REQUESTS, HTTPMetricsMiddleware, start_metrics
 from .pagination import paginated_timeline
+from .upload_status import upload_status
 
 role = os.getenv("ROLE", "web")
 kinds = ("photos", "reels", "posts")
@@ -73,10 +74,21 @@ def feed_v2(
 def release():
     return {
         "application": "framefeed",
-        "version": "v2",
+        "version": "v3",
         "role": role,
-        "feature": "cursor-pagination",
+        "feature": "media-status-and-retry",
     }
+
+
+@api.get("/v3/uploads/status")
+def media_upload_status(request: Request):
+    if role != "web":
+        raise HTTPException(
+            status_code=404,
+            detail="Not found",
+        )
+
+    return upload_status(request)
 
 
 @api.get("/health")
@@ -93,7 +105,44 @@ def ready():
 
 @api.get("/")
 def index():
-    return FileResponse(Path(__file__).with_name("index.html"))
+    folder = Path(__file__).parent
+
+    html = (folder / "index.html").read_text(encoding="utf-8")
+
+    css = (folder / "upload-status.css").read_text(encoding="utf-8")
+
+    javascript = (folder / "upload-status.js").read_text(encoding="utf-8")
+
+    html = html.replace(
+        "<!-- V3_UPLOAD_CSS -->",
+        f"<style>{css}</style>",
+    )
+
+    html = html.replace(
+        "<!-- V3_UPLOAD_JS -->",
+        f"<script>{javascript}</script>",
+    )
+
+    return HTMLResponse(
+        content=html,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api.get("/assets/upload-status.css")
+def upload_status_css():
+    return FileResponse(
+        Path(__file__).with_name("upload-status.css"),
+        media_type="text/css",
+    )
+
+
+@api.get("/assets/upload-status.js")
+def upload_status_js():
+    return FileResponse(
+        Path(__file__).with_name("upload-status.js"),
+        media_type="application/javascript",
+    )
 
 
 @api.post("/auth/{action}")
