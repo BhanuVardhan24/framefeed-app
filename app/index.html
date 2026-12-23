@@ -1,4 +1,3 @@
-
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -32,6 +31,8 @@ small{font-size:13px}
 label input{width:auto}
 footer{text-align:center;font-size:13px;color:#68738e}
 </style>
+
+<!-- V3_UPLOAD_CSS -->
 
 <header>
   <h1>◩ Frame<b>Feed</b></h1>
@@ -88,7 +89,16 @@ footer{text-align:center;font-size:13px;color:#68738e}
       </form>
     </section>
 
-    <div id="pending"></div>
+    <div
+      id="pending"
+      aria-live="polite"
+    ></div>
+
+    <div
+      id="uploadNotice"
+      aria-live="polite"
+    ></div>
+
     <div id="profile"></div>
     <div id="list"></div>
 
@@ -113,10 +123,12 @@ footer{text-align:center;font-size:13px;color:#68738e}
     ></div>
 
     <footer>
-      FrameFeed · V2 &nbsp; / &nbsp; Cursor pagination
+      FrameFeed · V3 &nbsp; / &nbsp; Smart upload status
     </footer>
   </div>
 </main>
+
+<!-- V3_UPLOAD_JS -->
 
 <script>
 const $ = id => document.getElementById(id);
@@ -550,7 +562,7 @@ function renderItems(items, currentUser) {
 }
 
 
-// V2 refresh function
+// V3 refresh function
 async function refresh() {
   clearTimeout(timer);
 
@@ -615,33 +627,9 @@ async function refresh() {
       `
       : "";
 
-    $("pending").innerHTML = d.pending.map(p => `
-      <section>
-        ${esc(p.kind)} ·
-        ${
-          p.state === "queued"
-            ? "Processing."
-            : `
-              Failed
-              <button
-                onclick="act('${p.kind}','${p.id}','retry')"
-              >
-                Retry
-              </button>
-              <button
-                onclick="act('${p.kind}','${p.id}','delete')"
-              >
-                Remove
-              </button>
-            `
-        }
-      </section>
-    `).join("");
+    startUploadMonitoring();
 
-    if (d.pending.some(p => p.state === "queued")) {
-      timer = setTimeout(refresh, 3000);
-    }
-
+    // V2 pagination rendering
     loadedItems = [...d.items];
 
     paginationEnabled = (
